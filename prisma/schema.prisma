@@ -1,0 +1,102 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum VerificationScheme {
+  STANDARD_WEBHOOKS
+  GITHUB
+  NONE
+}
+
+enum VerificationResult {
+  VERIFIED
+  FAILED
+  SKIPPED // scheme = NONE
+}
+
+enum DeliveryStatus {
+  PENDING // waiting for first attempt or a scheduled retry
+  SUCCEEDED
+  DEAD // permanent failure or attempts exhausted
+}
+
+model Source {
+  id            String             @id @default(cuid())
+  slug          String             @unique
+  name          String
+  scheme        VerificationScheme
+  signingSecret String
+  createdAt     DateTime           @default(now())
+  destinations  Destination[]
+  events        Event[]
+}
+
+model Destination {
+  id            String     @id @default(cuid())
+  sourceId      String
+  source        Source     @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  url           String
+  signingSecret String // whsec_<base64>
+  enabled       Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  deliveries    Delivery[]
+
+  @@index([sourceId])
+}
+
+model Event {
+  id           String             @id @default(cuid())
+  sourceId     String
+  source       Source             @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  externalId   String? // webhook-id / x-github-delivery
+  headers      Json // allow-listed, lower-cased
+  body         Bytes // exact raw bytes; required for re-signing and replay
+  contentType  String?
+  verification VerificationResult
+  receivedAt   DateTime           @default(now())
+  deliveries   Delivery[]
+
+  @@unique([sourceId, externalId])
+  @@index([sourceId, receivedAt(sort: Desc)])
+}
+
+model Delivery {
+  id            String         @id @default(cuid())
+  eventId       String
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  destinationId String
+  destination   Destination    @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  status        DeliveryStatus @default(PENDING)
+  attemptCount  Int            @default(0)
+  nextAttemptAt DateTime       @default(now())
+  lockedUntil   DateTime?
+  lastError     String?
+  replayOfId    String?
+  replayOf      Delivery?      @relation("Replay", fields: [replayOfId], references: [id], onDelete: SetNull)
+  replays       Delivery[]     @relation("Replay")
+  createdAt     DateTime       @default(now())
+  completedAt   DateTime?
+  attempts      Attempt[]
+
+  @@index([status, nextAttemptAt])
+  @@index([eventId])
+}
+
+model Attempt {
+  id             String   @id @default(cuid())
+  deliveryId     String
+  delivery       Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  number         Int
+  startedAt      DateTime
+  durationMs     Int
+  responseStatus Int?
+  responseBody   String? // first 2 KiB only
+  error          String? // network/timeout/ssrf-blocked
+
+  @@unique([deliveryId, number])
+}
