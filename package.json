@@ -12,6 +12,7 @@
     "test:integration": "vitest run --project integration",
     "test:all": "vitest run",
     "worker": "tsx src/worker/index.ts",
+    "send-test-event": "tsx scripts/send-test-event.ts",
     "postinstall": "prisma generate",
     "db:seed": "prisma db seed"
   },
