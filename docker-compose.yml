@@ -16,5 +16,54 @@ services:
       timeout: 5s
       retries: 10
 
+  app:
+    build: .
+    image: hookrelay:local
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment: &app-env
+      DATABASE_URL: postgresql://hookrelay:hookrelay@postgres:5432/hookrelay
+      ALLOW_PRIVATE_DESTINATIONS: "true"
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  worker:
+    image: hookrelay:local
+    restart: unless-stopped
+    command: ["node", "dist/worker.mjs"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *app-env
+    depends_on:
+      app:
+        condition: service_healthy # app runs the migrations
+
+  demo-receiver:
+    image: node:24-alpine
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "scripts/demo-receiver.ts"]
+    volumes:
+      - ./scripts:/app/scripts:ro
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/').then(() => process.exit(0), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   postgres_data:
