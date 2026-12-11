@@ -1,6 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
-import { getEnv } from "@/server/env";
+import { getDbEnv } from "@/server/env";
 
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
@@ -16,7 +16,7 @@ export function getDb(): PrismaClient {
     return globalForPrisma.prisma;
   }
 
-  const env = getEnv();
+  const env = getDbEnv();
   const client = createDb(env.DATABASE_URL);
 
   if (env.NODE_ENV !== "production") {
