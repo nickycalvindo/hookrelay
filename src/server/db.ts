@@ -17,11 +17,7 @@ export function getDb(): PrismaClient {
   }
 
   const env = getDbEnv();
-  const client = createDb(env.DATABASE_URL);
-
-  if (env.NODE_ENV !== "production") {
-    globalForPrisma.prisma = client;
-  }
-
-  return client;
+  // Cache in every environment: a new client per call opens a new pg pool.
+  globalForPrisma.prisma = createDb(env.DATABASE_URL);
+  return globalForPrisma.prisma;
 }
