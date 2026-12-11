@@ -26,7 +26,7 @@ async function seedDeliveries(options: {
   const db = getTestDb();
   const count = options.count ?? 1;
   const body = Buffer.from(options.body ?? '{"event":"invoice.paid"}', "utf8");
-  const nextAttemptAt = options.nextAttemptAt ?? new Date(Date.now() - 1000);
+  const nextAttemptAt = options.nextAttemptAt ?? new Date(Date.now() - 60_000);
 
   const source = await db.source.create({
     data: {
@@ -194,7 +194,7 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     // Advance time by moving nextAttemptAt into the past
     await db.delivery.update({
       where: { id: deliveryId },
-      data: { nextAttemptAt: new Date(Date.now() - 1000) },
+      data: { nextAttemptAt: new Date(Date.now() - 60_000) },
     });
 
     const secondClaim = await claimDueDeliveries(db);
