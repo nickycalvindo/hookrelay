@@ -1,4 +1,8 @@
 import type { PrismaClient } from "@/generated/prisma/client";
+import {
+  type HostLookupFn,
+  validateDestinationUrl,
+} from "@/server/destinations/url-guard";
 import { signStandardWebhook } from "@/server/signing";
 import {
   classifyDelivery,
@@ -16,6 +20,8 @@ export const MAX_RESPONSE_BODY_BYTES = 2 * 1024; // 2 KiB
 export interface DispatchOptions {
   timeoutMs?: number;
   maxAttempts?: number;
+  allowPrivateDestinations?: boolean;
+  lookup?: HostLookupFn;
   now?: () => number;
   rng?: () => number;
 }
@@ -110,7 +116,44 @@ export async function dispatchDelivery(
   const nowFn = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
   const maxAttempts = options.maxAttempts ?? MAX_ATTEMPTS;
+  const allowPrivateDestinations =
+    options.allowPrivateDestinations ??
+    process.env["ALLOW_PRIVATE_DESTINATIONS"] === "true";
   const attemptNumber = delivery.attemptCount + 1;
+  const startedAt = new Date(nowFn());
+  const startPerf = performance.now();
+
+  const urlCheck = await validateDestinationUrl(delivery.destination.url, {
+    allowPrivateDestinations,
+    lookup: options.lookup,
+  });
+
+  if (!urlCheck.ok) {
+    const durationMs = Math.max(0, Math.round(performance.now() - startPerf));
+    const classification = classifyDelivery({
+      outcome: { kind: "ssrf_blocked", reason: urlCheck.reason },
+      attemptCount: attemptNumber,
+      maxAttempts,
+      now: nowFn,
+      rng: options.rng,
+    });
+
+    return recordAttemptTransition({
+      db,
+      deliveryId: delivery.id,
+      attempt: {
+        number: attemptNumber,
+        startedAt,
+        durationMs,
+        responseStatus: null,
+        responseBody: null,
+        error: `ssrf-blocked: ${urlCheck.reason}`,
+      },
+      classification,
+      now: new Date(nowFn()),
+    });
+  }
+
   const rawBody = Uint8Array.from(delivery.event.body);
 
   const signedHeaders = signStandardWebhook({
@@ -125,9 +168,6 @@ export async function dispatchDelivery(
     "user-agent": "hookrelay/1.0",
     ...signedHeaders,
   };
-
-  const startedAt = new Date(nowFn());
-  const startPerf = performance.now();
 
   let outcome: DeliveryOutcome;
   let responseStatus: number | null = null;

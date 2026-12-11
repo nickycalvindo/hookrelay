@@ -19,6 +19,10 @@ export type DeliveryOutcome =
   | {
       kind: "timeout";
       timeoutMs?: number;
+    }
+  | {
+      kind: "ssrf_blocked";
+      reason: string;
     };
 
 export interface ClassifyDeliveryInput {
@@ -98,6 +102,13 @@ export function classifyDelivery(
   const maxAttempts = input.maxAttempts ?? MAX_ATTEMPTS;
   const nowMs = (input.now ?? Date.now)();
   const { outcome, attemptCount } = input;
+
+  if (outcome.kind === "ssrf_blocked") {
+    return {
+      action: "dead",
+      reason: `Blocked by SSRF guard: ${outcome.reason}`,
+    };
+  }
 
   if (outcome.kind === "timeout") {
     const detail =

@@ -120,7 +120,9 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     const claimed = await claimDueDeliveries(db, { batchSize: 10 });
     expect(claimed).toEqual([deliveryId]);
 
-    const result = await dispatchDelivery(db, deliveryId);
+    const result = await dispatchDelivery(db, deliveryId, {
+      allowPrivateDestinations: true,
+    });
     expect(result?.status).toBe("SUCCEEDED");
     expect(result?.attemptCount).toBe(1);
     expect(result?.completedAt).not.toBeNull();
@@ -178,6 +180,7 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     expect(firstClaim).toEqual([deliveryId]);
 
     const firstResult = await dispatchDelivery(db, deliveryId, {
+      allowPrivateDestinations: true,
       rng: () => 1, // deterministic 5s backoff
     });
     expect(firstResult?.status).toBe("PENDING");
@@ -197,7 +200,9 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     const secondClaim = await claimDueDeliveries(db);
     expect(secondClaim).toEqual([deliveryId]);
 
-    const secondResult = await dispatchDelivery(db, deliveryId);
+    const secondResult = await dispatchDelivery(db, deliveryId, {
+      allowPrivateDestinations: true,
+    });
     expect(secondResult?.status).toBe("SUCCEEDED");
     expect(secondResult?.attemptCount).toBe(2);
     expect(secondResult?.completedAt).not.toBeNull();
@@ -221,7 +226,9 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
       res.end("bad payload");
     });
     const { deliveries: d400 } = await seedDeliveries({ url: receiver.url });
-    const res400 = await dispatchDelivery(db, d400[0]!.id);
+    const res400 = await dispatchDelivery(db, d400[0]!.id, {
+      allowPrivateDestinations: true,
+    });
     expect(res400?.status).toBe("DEAD");
     expect(res400?.attemptCount).toBe(1);
     expect(res400?.completedAt).not.toBeNull();
@@ -232,7 +239,9 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
       res.end();
     });
     const { deliveries: d302 } = await seedDeliveries({ url: receiver.url });
-    const res302 = await dispatchDelivery(db, d302[0]!.id);
+    const res302 = await dispatchDelivery(db, d302[0]!.id, {
+      allowPrivateDestinations: true,
+    });
     expect(res302?.status).toBe("DEAD");
     expect(res302?.attemptCount).toBe(1);
 
@@ -244,6 +253,7 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     const fixedNow = Date.now();
     const { deliveries: d429 } = await seedDeliveries({ url: receiver.url });
     const res429 = await dispatchDelivery(db, d429[0]!.id, {
+      allowPrivateDestinations: true,
       now: () => fixedNow,
     });
     expect(res429?.status).toBe("PENDING");
@@ -262,6 +272,7 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
 
     const before = Date.now();
     const result = await dispatchDelivery(db, deliveryId, {
+      allowPrivateDestinations: true,
       timeoutMs: 150,
       rng: () => 1,
     });
@@ -348,6 +359,7 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
       batchSize: 1,
       pollIntervalMs: 50,
       heartbeatIntervalMs: 0,
+      dispatchOptions: { allowPrivateDestinations: true },
       log: () => {},
     });
 
@@ -377,5 +389,42 @@ describe("worker delivery execution and SKIP LOCKED claiming", () => {
     expect(second.lockedUntil).toBeNull();
     expect(second.attempts).toHaveLength(0);
     expect(receiver.requests).toHaveLength(1);
+  });
+
+  it("SSRF send-time guard blocks private IPs and DNS rebinding before fetch, marking delivery DEAD", async () => {
+    const db = getTestDb();
+
+    // 1. Direct loopback destination blocked when allowPrivateDestinations is false
+    const { deliveries: direct } = await seedDeliveries({ url: receiver.url });
+    const directRes = await dispatchDelivery(db, direct[0]!.id, {
+      allowPrivateDestinations: false,
+    });
+    expect(directRes?.status).toBe("DEAD");
+    expect(directRes?.attemptCount).toBe(1);
+    expect(directRes?.completedAt).not.toBeNull();
+    expect(receiver.requests).toHaveLength(0);
+
+    const directAttempt = await db.attempt.findUniqueOrThrow({
+      where: { deliveryId_number: { deliveryId: direct[0]!.id, number: 1 } },
+    });
+    expect(directAttempt.responseStatus).toBeNull();
+    expect(directAttempt.error).toMatch(/^ssrf-blocked:/);
+
+    // 2. Hostname rebinding to private IP at send time blocked before fetch
+    const { deliveries: rebind } = await seedDeliveries({
+      url: "https://rebind.example.com/hook",
+    });
+    const rebindRes = await dispatchDelivery(db, rebind[0]!.id, {
+      allowPrivateDestinations: false,
+      lookup: async () => [{ address: "169.254.169.254", family: 4 }],
+    });
+    expect(rebindRes?.status).toBe("DEAD");
+    expect(rebindRes?.attemptCount).toBe(1);
+
+    const rebindAttempt = await db.attempt.findUniqueOrThrow({
+      where: { deliveryId_number: { deliveryId: rebind[0]!.id, number: 1 } },
+    });
+    expect(rebindAttempt.error).toContain("169.254.169.254");
+    expect(receiver.requests).toHaveLength(0);
   });
 });
